@@ -117,3 +117,15 @@ travel into another. `wb.add_spawn` is for adding points at runtime.
   because MinGW's `d3d12.h` exposes C++ interfaces; the API stays C11.)
 - **No duplicated helpers.** Shared code lives in `wb_util` and `wb_gltf`.
   Do not re-implement them per module.
+
+## Standard
+
+- **Layer:** Lua sources vendored for the WWW leg
+- **Build:** `no Makefile: consumed as sources`
+- **Verify:** `no gate: verified by the parent www test`
+- **Docs:** `docs/` in this repo
+- **Provenance:** own C11; no vendored third-party source without a note
+
+Part of the ~WuBu~ tree: this repository is held to the same conventions as the
+parent. See the parent's `docs/compendium/04-roadmap/submodule-standard.md` for the
+checklist and why each item exists.
