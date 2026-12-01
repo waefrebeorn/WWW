@@ -27,6 +27,23 @@
 #ifndef WB_HIVE_H
 #define WB_HIVE_H
 
+/* Growth policy. These are the first capacities the arrays are allocated with and the default block size; the code
+ * used to spell them as 8 / 16 / 64 at each site, which made "how big does a hive start" unanswerable without reading
+ * three functions. */
+#define WB_HIVE_INITIAL_BLOCK_CAP 64u   /* slots per block when the caller passes 0 */
+#define WB_HIVE_INITIAL_BIDX_CAP  8u    /* block index entries */
+#define WB_HIVE_INITIAL_FREE_CAP  16u   /* freelist entries */
+#define WB_HIVE_LANES             8u    /* slots visited per inner-loop step in emit/clear */
+
+/* wb_hive_validate's negative codes. They are a public contract (callers print them), so they live here instead of as
+ * bare -3 / -4 / -5 literals in the implementation. */
+#define WB_HIVE_INVALID_LIVE     (-1)
+#define WB_HIVE_INVALID_TOTAL    (-2)
+#define WB_HIVE_INVALID_FREELIST (-3)
+#define WB_HIVE_INVALID_SKIP     (-4)
+#define WB_HIVE_INVALID_BIDX     (-5)
+#define WB_HIVE_INVALID_BIDX_PTR (-6)
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -84,6 +101,15 @@ typedef struct {
                                      unlucky drop O(log blocks) -- ~11 compares
                                      at a thousand blocks, one cache line each. */
     size_t         n_bidx, cap_bidx;
+    /* The same blocks sorted by the block struct's own address. This is a *different* key:
+     * malloc guarantees nothing about where a block lives relative to its element array, so
+     * a block-address lookup cannot be answered by the elems-sorted index -- searching that
+     * one by block address reports a live handle as stale whenever the two orders disagree,
+     * and handle_drop then refuses to release a live element (a leak that looks like a
+     * lifetime bug). handle_get must also be able to reject a block that clear() freed, so
+     * this search compares stored pointers and never dereferences the candidate. */
+    wb_hive_block **bidx_ptr;
+    size_t         n_bidx_ptr, cap_bidx_ptr;
 } wb_hive;
 
 /* elem_size must be > 0; block_cap is the fixed slots-per-block. */
@@ -99,13 +125,24 @@ int  wb_hive_init_handles(wb_hive *h, size_t elem_size, size_t block_cap, size_t
 
 wb_hive_handle wb_hive_handle_of(wb_hive *h, void *elem);          /* {NULL,0,0} if unknown */
 void          *wb_hive_handle_get(wb_hive *h, wb_hive_handle hh);  /* NULL if stale */
-int            wb_hive_handle_drop(wb_hive *h, wb_hive_handle hh); /* 0 dropped, -1 stale */
+int            wb_hive_handle_drop(wb_hive *h, wb_hive_handle hh);
+
+/* Address of slot `slot` in block `b`, as untyped storage. A block's bytes come from calloc, so they carry malloc's
+ * alignment; consumers that store a struct in a hive element get a properly typed pointer from here instead of
+ * casting `unsigned char *` (which asserts the weaker alignment and is what -Wcast-align rightly rejects). Returns
+ * NULL when the slot is out of range for the block. */
+void          *wb_hive_elem_at(const wb_hive *h, const wb_hive_block *b, size_t slot); /* 0 dropped, -1 stale */
 void wb_hive_clear(wb_hive *h);
 
 /* Acquire a live element slot (contents undefined), or NULL when out of memory.
  * The address is stable until the matching drop. */
 void *wb_hive_emit(wb_hive *h);
-/* Release an element obtained from emit (by pointer). */
+/* Release an element obtained from emit (by pointer).
+ *
+ * Under allocation failure the drop may be REFUSED: recording the slot for reuse needs freelist capacity, and
+ * dropping it without that record would leave a hole that the append path cannot see (which used to hand the
+ * same slot out twice -- it deadlocked the pool's job queue). A refused drop leaves the element live; it is
+ * released by clear()/clear_with(). */
 void  wb_hive_drop(wb_hive *h, void *elem);
 /* O(1) release when the caller already knows the slot. */
 void  wb_hive_drop_at(wb_hive *h, wb_hive_block *blk, size_t slot);
@@ -140,6 +177,8 @@ int    wb_hive_empty(const wb_hive *h);
  *      freelist is empty (the append path's precondition)
  *   -5 the block index is not sorted, or has a different block count than the
  *      list (drop's binary search would then miss a live block)
+ *   -6 the block-address index disagrees with the block list, is unsorted, or
+ *      holds a duplicate (handle_get's staleness verdict would then be a lie)
  */
 int wb_hive_validate(const wb_hive *h);
 
