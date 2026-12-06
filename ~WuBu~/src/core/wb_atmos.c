@@ -58,6 +58,13 @@ struct wb_atmos {
     float gain_l;      /* per-ear gain */
     float gain_r;
     float shadow_db;   /* head shadow attenuation for far ear */
+    /* FAR-EAR HEAD SHADOW, frequency dependent. A flat gain cannot be a head shadow: the shadow begins above about
+       500 Hz, grows 6 dB per octave, and reaches roughly 15 dB in the top end at the side while a broadband signal sees
+       only 6.5-7 dB. A one-pole low-pass on the far ear produces exactly that shape - nothing at the bottom, 6 dB/octave
+       above its corner - so the corner is what carries the angle. */
+    float shadow_a;      /* one-pole coefficient: corner falls as the source moves to the side */
+    int   shadow_right;  /* 1 when the right ear is the far ear */
+    float shadow_z_l, shadow_z_r;
 
     /* Delay lines for ITD */
     float   delay_buf_l[MAX_ITD_SAMPLES];
@@ -201,8 +208,18 @@ static void derive_hrtf(wb_atmos *sp) {
     float lateral = sinf(az_rad);   /* az_rad is derived above, for the ITD */
     float rear = 0.5f * (1.0f - cosf(az_rad));            /* 0 front, 0.5 at the side, 1 behind */
 
-    sp->shadow_db = 3.0f + 6.0f * fabsf(lateral);
+    /* The flat part is small now: it stands for the low-frequency torso shadow (about 4.5 dB measured below 500 Hz),
+       while the filtering below produces the 6 dB/octave rise and the ~15 dB top-end loss at the side. Corners: 16 kHz
+       (no shadow) dead ahead, 800 Hz at full lateral, geometric in between so the cue grows smoothly. */
+    sp->shadow_db = 1.6f * fabsf(lateral);
     float shadow_lin = powf(10.0f, -sp->shadow_db / 20.0f);
+    float lat_abs = fabsf(lateral);
+    float shadow_fc = 16000.0f * powf(800.0f / 16000.0f, lat_abs);
+    sp->shadow_a = expf(-6.2831853f * shadow_fc / (float)sp->sr);
+    /* WHICH EAR IS THE FAR ONE: lateral is sin(azimuth), so positive means the source is on the RIGHT and the LEFT ear
+       is shadowed. Getting this backwards filters the ear that is facing the source, which is worse than no shadow at
+       all - it puts the sound on the wrong side of the head. */
+    sp->shadow_right = (lateral < 0.0f);
 
     /* Per-ear gains: the FAR ear takes the shadow, and near the median plane both ears are open - which is the truth for
        a source in front of you and for one behind you. What separates them is the rear term, not the level. */
@@ -335,6 +352,20 @@ void wb_atmos_process(wb_atmos *sp, const float *in, float *out_l, float *out_r,
             x = one_pole(x, &sp->air_z1_l, sp->air_a0);
             /* Use same cutoff for both ears (approximate) */
             float x_r = one_pole(in[i] * atten, &sp->air_z1_r, sp->air_a0);
+
+            /* Far-ear shadow: one pole, 6 dB/octave above a corner set by the angle. Nothing at the bottom (the low
+               frequencies diffract round the head), up to ~14 dB loss in the top end at the side. */
+            {
+                float a = sp->shadow_a;
+                float one_minus = 1.0f - a;
+                if (sp->shadow_right) {
+                    sp->shadow_z_r += one_minus * (x_r - sp->shadow_z_r);
+                    x_r = sp->shadow_z_r;
+                } else {
+                    sp->shadow_z_l += one_minus * (x - sp->shadow_z_l);
+                    x = sp->shadow_z_l;
+                }
+            }
 
             /* Pinna notch filter (elevation) */
             x   = biquad_notch(x, &sp->notch_z1_l, &sp->notch_z2_l,
