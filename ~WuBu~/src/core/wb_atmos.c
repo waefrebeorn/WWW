@@ -396,33 +396,60 @@ void wb_atmos_process(wb_atmos *sp, const float *in, float *out_l, float *out_r,
  * {-135,-45,45,135}; 5.1 is {-150,-30,0,30,150}. The cost is two cosines per voice per block, which is why this stays
  * cheap on one CPU and will be free on a GPU.
  */
+/* ITU-R BS.775 reference loudspeaker arrangement. */
+const float WB_SPK_STEREO[2] = { -30.0f, 30.0f };
+const float WB_SPK_QUAD[4]   = { -110.0f, -30.0f, 30.0f, 110.0f };
+const float WB_SPK_5_1[5]    = { -110.0f, -30.0f, 0.0f, 30.0f, 110.0f };
+
 int wb_vbap_gains(float azimuth_deg, const float *speaker_deg, int n, float *gain_out)
 {
     if (!speaker_deg || !gain_out || n < 2) return 0;
     for (int i = 0; i < n; ++i) gain_out[i] = 0.0f;
 
-    /* wrap the azimuth into the same circle the speakers are on */
+    /* An ARC IS NOT A RING, and the difference decides what happens to a source outside the array. Stereo speakers sit at
+       ITU-R BS.775 +-30 degrees, leaving 300 degrees of circle with no speaker in it; treating that as a ring would pan a
+       source at 90 degrees by swinging it round the BACK of the listener and back to the other side. So: find the widest
+       gap between adjacent speakers, and if it is more than half the circle the array is an arc - clamp the azimuth into
+       it and the far speaker simply holds. A 5.1 ring's widest gap is 140 degrees (rear +110 to -110), which stays a
+       ring, so a source directly behind splits between the two rears rather than clamping to one. */
+    float widest = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float a0 = speaker_deg[i], a1 = speaker_deg[(i + 1) % n];
+        float g = a1 - a0;
+        if (g <= 0.0f) g += 360.0f;
+        if (g > widest) widest = g;
+    }
+    int is_ring = (widest <= 180.0f);
+
     float az = azimuth_deg;
     while (az < -180.0f) az += 360.0f;
     while (az >= 180.0f) az -= 360.0f;
 
-    /* find the adjacent pair that brackets it, walking the ring */
-    int i = 0;
-    for (i = 0; i < n; ++i) {
+    if (!is_ring) {
+        float lo = speaker_deg[0], hi = speaker_deg[0];
+        for (int i = 1; i < n; ++i) {
+            if (speaker_deg[i] < lo) lo = speaker_deg[i];
+            if (speaker_deg[i] > hi) hi = speaker_deg[i];
+        }
+        if (az < lo) az = lo;                      /* outside the array: the nearest speaker holds */
+        if (az > hi) az = hi;
+    }
+
+    for (int i = 0; i < n; ++i) {
         float a0 = speaker_deg[i];
         float a1 = speaker_deg[(i + 1) % n];
         float span = a1 - a0;
-        if (span <= 0.0f) span += 360.0f;          /* the wrap from the last speaker round to the first */
+        if (span <= 0.0f) span += 360.0f;
         float rel = az - a0;
         if (rel < 0.0f) rel += 360.0f;
         if (rel < span) {
-            float frac = rel / span;               /* 0 at speaker i, 1 at its neighbour */
+            float frac = rel / span;
             float th = frac * (float)M_PI * 0.5f;
             gain_out[i] = cosf(th);
             gain_out[(i + 1) % n] = sinf(th);
             return 1;
         }
     }
-    gain_out[0] = 1.0f;                            /* unreachable with a sane table; one speaker is better than none */
+    gain_out[0] = 1.0f;
     return 0;
 }

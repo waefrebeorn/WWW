@@ -31,7 +31,7 @@
 extern "C" {
 /* Vector base amplitude panning over a speaker ring. speaker_deg is clockwise degrees (-180..180, 0 = front).
    Returns 1 when the source was placed between two speakers, 0 on a bad table. */
-int wb_vbap_gains(float azimuth_deg, const float *speaker_deg, int n, float *gain_out);
+
 
 #endif
 
@@ -66,6 +66,13 @@ void  wb_atmos_process(wb_atmos *sp, const float *in,
 
 /* Vector base amplitude panning over a speaker ring. speaker_deg is clockwise degrees (-180..180, 0 = front).
    Returns 1 when the source was placed between two speakers, 0 on a bad table. Constant power: the gains square to one. */
+/* LAYOUTS FROM THE STANDARD, NOT FROM TASTE (ITU-R BS.775): stereo L/R at +-30 degrees, a 60-degree arc at the
+   reference listening point; 5.1 with C at 0, L/R at +-30 and surrounds at +-110; quad is that front pair with the
+   surrounds at +-110, which is what a television with two extra speakers is. */
+extern const float WB_SPK_STEREO[2];
+extern const float WB_SPK_QUAD[4];
+extern const float WB_SPK_5_1[5];
+
 int wb_vbap_gains(float azimuth_deg, const float *speaker_deg, int n, float *gain_out);
 
 #endif /* WB_ATMOS_H */
