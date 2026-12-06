@@ -73,6 +73,8 @@ extern const float WB_SPK_STEREO[2];
 extern const float WB_SPK_QUAD[4];
 extern const float WB_SPK_5_1[5];
 
+float wb_atmos_itd_us(const wb_atmos *sp);
+
 int wb_vbap_gains(float azimuth_deg, const float *speaker_deg, int n, float *gain_out);
 
 #endif /* WB_ATMOS_H */

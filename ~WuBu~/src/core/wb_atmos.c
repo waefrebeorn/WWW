@@ -160,8 +160,17 @@ static void derive_hrtf(wb_atmos *sp) {
        a bus arriving behind you arrived beside you. sin() already handles the whole circle - sin(180) is 0, which is
        exactly the centred-and-narrow ITD a source directly behind should have - so the angle is passed unclamped and the
        rear is handled where it belongs, by the shadow and the distance, not by moving the source. */
-    float sin_az = sinf(az_rad);
-    sp->itd_sec = (HEAD_RADIUS * sin_az) / SOUND_SPEED;
+    /* WOODWORTH'S SPHERICAL HEAD, NOT A FLAT FACE. The flat approximation (a*sin(theta)/c) puts the far ear only 255 us
+       late at the side; the literature is unambiguous that a real head produces 680-700 us there (path difference about
+       0.23 m at c = 343 m/s). A sphere wraps the wave around the skull: ITD = (a/c)(theta + sin theta) in front and
+       (a/c)(pi - theta + sin theta) behind, peaking at 665 us at 90 degrees for a 0.0875 m head and falling back to ZERO
+       directly behind - a source behind the head is late on neither ear, which is why it is localised by spectrum rather
+       than by timing, and why the magnitude here is symmetric about the median plane. */
+    float th = fabsf(az_rad);
+    if (th > (float)M_PI) th = 2.0f * (float)M_PI - th;
+    float wood = (th <= (float)M_PI * 0.5f) ? (th + sinf(th))
+                                            : ((float)M_PI - th + sinf(th));
+    sp->itd_sec = (HEAD_RADIUS / SOUND_SPEED) * wood;
     /* Positive itd_sec means sound arrives at left ear first (source on left).
      * We'll use this to delay the right ear. */
     sp->itd_samples = fabsf(sp->itd_sec) * sp->sr;
@@ -400,6 +409,9 @@ void wb_atmos_process(wb_atmos *sp, const float *in, float *out_l, float *out_r,
 const float WB_SPK_STEREO[2] = { -30.0f, 30.0f };
 const float WB_SPK_QUAD[4]   = { -110.0f, -30.0f, 30.0f, 110.0f };
 const float WB_SPK_5_1[5]    = { -110.0f, -30.0f, 0.0f, 30.0f, 110.0f };
+
+/* Read back the derived cue for a probe: microseconds of interaural delay at the current position. */
+float wb_atmos_itd_us(const wb_atmos *sp) { return sp ? sp->itd_sec * 1.0e6f : 0.0f; }
 
 int wb_vbap_gains(float azimuth_deg, const float *speaker_deg, int n, float *gain_out)
 {
