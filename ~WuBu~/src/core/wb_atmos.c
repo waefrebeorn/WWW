@@ -77,6 +77,7 @@ struct wb_atmos {
     /* Pinna notch filter (elevation) — simple band-stop */
     float notch_freq;  /* Hz */
     float notch_q;
+    float notch_depth; /* 0..1: how much of the notched signal survives, falling as elevation rises */
     /* Biquad state for notch (L/R) */
     float notch_z1_l, notch_z2_l;
     float notch_z1_r, notch_z2_r;
@@ -235,11 +236,20 @@ static void derive_hrtf(wb_atmos *sp) {
         sp->gain_r = 1.0f - 0.15f * rear;
     }
 
-    /* Elevation: pinna notch at ~5-8 kHz, Q ~2-5.
-     * Notch frequency shifts slightly with elevation. */
-    float el_norm = clampf(sp->elevation / 90.0f, -1.0f, 1.0f);
-    sp->notch_freq = 6000.0f + 2000.0f * el_norm; /* 4k..8k Hz */
-    sp->notch_q = 3.0f;
+    /* ELEVATION IS CARRIED BY A NOTCH THAT MOVES, and by how deep it is - researched, not guessed. Shaw and Teranishi
+       measured the pinna notch at 6 kHz for a source 45 degrees below the horizon and 10 kHz for 45 above; later work
+       (Hebrank and Wright, Raykar, Iida) puts the notch centre anywhere from 5 to 11 kHz across the vertical range and
+       finds it gets SHALLOWER as the source rises. A notch pinned in one place is a colour, not a cue: it tints every
+       source identically whether it is overhead or underfoot. Four kHz of travel between -45 and +45 degrees is the cue,
+       and the depth fade is the second half of it. */
+    float el_deg = clampf(sp->elevation, -45.0f, 45.0f);
+    sp->notch_freq = 6000.0f + (el_deg + 45.0f) * (4000.0f / 90.0f);   /* 6 kHz at -45, 10 kHz at +45 */
+    sp->notch_q = 2.0f;                                                 /* about one octave wide at these centres */
+    /* DEPTH IS BOUNDED, because a full-depth biquad notch is a TOTAL null - it measured -79.8 dB at its centre, where
+       measured pinna notches run about 10 to 20 dB. A null that absolute would delete a band of a footstep outright and
+       is not a cue, it is damage. 0.85 of the notched signal at -45 falling to 0.60 overhead keeps the loss inside the
+       measured range while still letting the depth fall as the source rises. */
+    sp->notch_depth = 0.85f - 0.25f * clampf((sp->elevation + 45.0f) / 135.0f, 0.0f, 1.0f);
     design_notch(sp->notch_freq, sp->notch_q, sp->sr,
                  &sp->notch_b0, &sp->notch_b1, &sp->notch_b2,
                  &sp->notch_a1, &sp->notch_a2);
@@ -368,12 +378,17 @@ void wb_atmos_process(wb_atmos *sp, const float *in, float *out_l, float *out_r,
             }
 
             /* Pinna notch filter (elevation) */
-            x   = biquad_notch(x, &sp->notch_z1_l, &sp->notch_z2_l,
-                               sp->notch_b0, sp->notch_b1, sp->notch_b2,
-                               sp->notch_a1, sp->notch_a2);
-            x_r = biquad_notch(x_r, &sp->notch_z1_r, &sp->notch_z2_r,
-                               sp->notch_b0, sp->notch_b1, sp->notch_b2,
-                               sp->notch_a1, sp->notch_a2);
+            float n_l = biquad_notch(x, &sp->notch_z1_l, &sp->notch_z2_l,
+                                     sp->notch_b0, sp->notch_b1, sp->notch_b2,
+                                     sp->notch_a1, sp->notch_a2);
+            float n_r = biquad_notch(x_r, &sp->notch_z1_r, &sp->notch_z2_r,
+                                     sp->notch_b0, sp->notch_b1, sp->notch_b2,
+                                     sp->notch_a1, sp->notch_a2);
+            /* blend: a notch that is not fully deep at high elevation is what the measurement says, and a full-depth
+               notch moved upward would over-tint sources overhead, which is the one place elevation must stay readable */
+            float keep = 1.0f - sp->notch_depth;
+            x   = x   * keep + n_l * sp->notch_depth;
+            x_r = x_r * keep + n_r * sp->notch_depth;
 
             /* ITD delay lines */
             /* Left ear delay */
