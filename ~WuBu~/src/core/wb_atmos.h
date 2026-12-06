@@ -29,6 +29,10 @@
 
 #ifdef __cplusplus
 extern "C" {
+/* Vector base amplitude panning over a speaker ring. speaker_deg is clockwise degrees (-180..180, 0 = front).
+   Returns 1 when the source was placed between two speakers, 0 on a bad table. */
+int wb_vbap_gains(float azimuth_deg, const float *speaker_deg, int n, float *gain_out);
+
 #endif
 
 typedef struct wb_atmos wb_atmos;
@@ -59,5 +63,9 @@ void  wb_atmos_process(wb_atmos *sp, const float *in,
 #ifdef __cplusplus
 }
 #endif
+
+/* Vector base amplitude panning over a speaker ring. speaker_deg is clockwise degrees (-180..180, 0 = front).
+   Returns 1 when the source was placed between two speakers, 0 on a bad table. Constant power: the gains square to one. */
+int wb_vbap_gains(float azimuth_deg, const float *speaker_deg, int n, float *gain_out);
 
 #endif /* WB_ATMOS_H */

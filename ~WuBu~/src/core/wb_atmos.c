@@ -383,3 +383,46 @@ void wb_atmos_process(wb_atmos *sp, const float *in, float *out_l, float *out_r,
         }
     }
 }
+
+/* ---- SPEAKER LAYOUTS: the same scene, a different transducer ------------------------------------------------
+ *
+ * Headphones need binaural cues (ITD, ILD, shadow, rear darkening) because each ear gets its own signal. A TV or a
+ * surround array needs the opposite: NO binaural cues at all, because the listener's two ears already hear every speaker,
+ * and adding ITD would double-count the head. What a speaker array needs is a VECTOR BASE AMPLITUDE PANNER: place the
+ * source between the two speakers whose directions bracket it, split energy by cosine/sine of the arc position, and keep
+ * the sum of squares at one so the loudness does not change as a source moves around the ring.
+ *
+ * The layout is a table of speaker angles in degrees, clockwise, -180..180 with 0 in front. Stereo is {-90, 90}; quad is
+ * {-135,-45,45,135}; 5.1 is {-150,-30,0,30,150}. The cost is two cosines per voice per block, which is why this stays
+ * cheap on one CPU and will be free on a GPU.
+ */
+int wb_vbap_gains(float azimuth_deg, const float *speaker_deg, int n, float *gain_out)
+{
+    if (!speaker_deg || !gain_out || n < 2) return 0;
+    for (int i = 0; i < n; ++i) gain_out[i] = 0.0f;
+
+    /* wrap the azimuth into the same circle the speakers are on */
+    float az = azimuth_deg;
+    while (az < -180.0f) az += 360.0f;
+    while (az >= 180.0f) az -= 360.0f;
+
+    /* find the adjacent pair that brackets it, walking the ring */
+    int i = 0;
+    for (i = 0; i < n; ++i) {
+        float a0 = speaker_deg[i];
+        float a1 = speaker_deg[(i + 1) % n];
+        float span = a1 - a0;
+        if (span <= 0.0f) span += 360.0f;          /* the wrap from the last speaker round to the first */
+        float rel = az - a0;
+        if (rel < 0.0f) rel += 360.0f;
+        if (rel < span) {
+            float frac = rel / span;               /* 0 at speaker i, 1 at its neighbour */
+            float th = frac * (float)M_PI * 0.5f;
+            gain_out[i] = cosf(th);
+            gain_out[(i + 1) % n] = sinf(th);
+            return 1;
+        }
+    }
+    gain_out[0] = 1.0f;                            /* unreachable with a sane table; one speaker is better than none */
+    return 0;
+}
