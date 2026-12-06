@@ -155,7 +155,12 @@ static void derive_hrtf(wb_atmos *sp) {
 
     /* ITD: Woodsworth formula — max ITD = (HEAD_RADIUS * 2) / SOUND_SPEED * sin(az)
      * For azimuth near 90°, ITD ~ 0.68 ms. */
-    float sin_az = sinf(clampf(az_rad, -M_PI/2, M_PI/2));
+        /* THE REAR HEMISPHERE WAS FOLDED INTO THE SIDES BY CLAMPING THE ANGLE. Clamping azimuth to +/-90 degrees before
+       taking its sine makes 180 degrees indistinguishable from 90: every sound behind the listener panned hard right, and
+       a bus arriving behind you arrived beside you. sin() already handles the whole circle - sin(180) is 0, which is
+       exactly the centred-and-narrow ITD a source directly behind should have - so the angle is passed unclamped and the
+       rear is handled where it belongs, by the shadow and the distance, not by moving the source. */
+    float sin_az = sinf(az_rad);
     sp->itd_sec = (HEAD_RADIUS * sin_az) / SOUND_SPEED;
     /* Positive itd_sec means sound arrives at left ear first (source on left).
      * We'll use this to delay the right ear. */
@@ -178,20 +183,30 @@ static void derive_hrtf(wb_atmos *sp) {
     /* IID: head shadowing — far ear gets attenuated.
      * Simplified: ~6 dB at low freq, up to ~20 dB at high freq for 90°.
      * We use a frequency-averaged approximation: ~3-9 dB depending on angle. */
-    float az_abs = fabsf(sp->azimuth);
-    sp->shadow_db = 3.0f + 6.0f * clampf(az_abs / 90.0f, 0.0f, 1.0f);
+    /* LATERAL POSITION AND REARNESS ARE TWO DIFFERENT THINGS, and conflating them panned the rear hard right. The test
+       `azimuth > 0` is true across the front-right AND the rear-right quadrants, so 180 degrees took the same gains as
+       90: a bus coming up behind you arrived beside you. The signed lateral coordinate is sin(azimuth) - 0 in front, +1
+       at 90, 0 behind, -1 at -90 - which is the correct pan law for a head, because both ears are equidistant from a
+       source directly behind. Rearness is separate, and is carried by the interaural delay collapsing to zero (the sin
+       term above already does that) and by a darkening of the rear, never by a false direction. */
+    float lateral = sinf(az_rad);   /* az_rad is derived above, for the ITD */
+    float rear = 0.5f * (1.0f - cosf(az_rad));            /* 0 front, 0.5 at the side, 1 behind */
+
+    sp->shadow_db = 3.0f + 6.0f * fabsf(lateral);
     float shadow_lin = powf(10.0f, -sp->shadow_db / 20.0f);
 
-    /* Per-ear gains */
-    if (sp->azimuth < 0) {
-        sp->gain_l = 1.0f;
-        sp->gain_r = shadow_lin;
-    } else if (sp->azimuth > 0) {
+    /* Per-ear gains: the FAR ear takes the shadow, and near the median plane both ears are open - which is the truth for
+       a source in front of you and for one behind you. What separates them is the rear term, not the level. */
+    if (lateral > 0.02f) {
         sp->gain_l = shadow_lin;
         sp->gain_r = 1.0f;
-    } else {
+    } else if (lateral < -0.02f) {
         sp->gain_l = 1.0f;
-        sp->gain_r = 1.0f;
+        sp->gain_r = shadow_lin;
+    } else {
+        /* centred front OR centred rear: both ears open, and the rear is quieter in its top end */
+        sp->gain_l = 1.0f - 0.15f * rear;
+        sp->gain_r = 1.0f - 0.15f * rear;
     }
 
     /* Elevation: pinna notch at ~5-8 kHz, Q ~2-5.
@@ -282,8 +297,12 @@ void wb_atmos_set_room(wb_atmos *sp, float reverb_level, float room_size) {
 /* VBAP-style panning for non-binaural mode.
  * Maps azimuth to L/R gains using constant-power pan law. */
 static void vbap_gains(float azimuth, float *gl, float *gr) {
-    /* Normalize azimuth to -1..1 range (mapping -90..90 to full pan) */
-    float pan = clampf(azimuth / 90.0f, -1.0f, 1.0f);
+    /* THE CLAMP WAS DOING THE FOLDING, NOT THE SINE. azimuth/90 with a clamp to -1..1 maps 180 degrees to 2, clamps it
+       to 1, and pans every source behind the listener hard RIGHT - so a bus coming up behind you arrived beside you.
+       The pan coordinate is sin(azimuth) over the WHOLE circle: 0 at the front, +1 at 90, 0 at 180, -1 at -90. A rear
+       source is then centred, which is correct for two channels, and its rearness is carried by the shadow and the
+       distance rather than by a false direction. */
+    float pan = sinf(azimuth * (float)M_PI / 180.0f);
     float angle = (pan + 1.0f) * (float)M_PI / 4.0f; /* 0..pi/2 */
     *gl = cosf(angle);
     *gr = sinf(angle);
